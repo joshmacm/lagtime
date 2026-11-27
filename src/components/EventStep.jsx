@@ -10,6 +10,7 @@ function EventStep({ sharedData, updateSharedData, onNext }) {
   const [metrics, setMetrics] = useState([]);
   const [adjustingEventId, setAdjustingEventId] = useState(null);
   const [adjustMode, setAdjustMode] = useState('peak'); // 'peak' | 'rain'
+  const [isFullScreen, setIsFullScreen] = useState(false);
   const [modalState, setModalState] = useState({
     peak: null,
     centroid: null,
@@ -417,20 +418,32 @@ function EventStep({ sharedData, updateSharedData, onNext }) {
         <div
           className="glass-card"
           style={{
-            width: '100%',
-            maxWidth: '1000px',
-            maxHeight: '92vh',
+            width: isFullScreen ? '98vw' : '100%',
+            maxWidth: isFullScreen ? 'none' : '1000px',
+            height: isFullScreen ? '96vh' : 'auto',
+            maxHeight: isFullScreen ? '96vh' : '92vh',
             overflowY: 'auto',
-            backgroundColor: '#ffffff'
+            backgroundColor: '#ffffff',
+            display: 'flex',
+            flexDirection: 'column'
           }}
         >
           <div className="flex justify-between items-center mb-3" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
             <h2 className="mb-0">
               Adjust Event: {new Date(m.Event_Peak_Time).toISOString().split('T')[0]} (Lag: {previewLagH.toFixed(1)}h)
             </h2>
-            <button className="btn btn-outline" style={{ padding: '0.4rem 0.75rem', fontSize: '0.875rem' }} onClick={handleResetToAuto}>
-              Reset to Auto
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                className="btn btn-outline"
+                style={{ padding: '0.4rem 0.75rem', fontSize: '0.875rem' }}
+                onClick={() => setIsFullScreen(prev => !prev)}
+              >
+                {isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+              </button>
+              <button className="btn btn-outline" style={{ padding: '0.4rem 0.75rem', fontSize: '0.875rem' }} onClick={handleResetToAuto}>
+                Reset to Auto
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-3 mb-3" style={{ flexWrap: 'wrap' }}>
@@ -456,7 +469,7 @@ function EventStep({ sharedData, updateSharedData, onNext }) {
               { x: xDates, y: level, type: 'scatter', mode: 'lines', line: { color: 'darkred', width: 2.5 }, name: sharedData.dataType }
             ]}
             layout={{
-              height: 400,
+              height: isFullScreen ? Math.max(520, window.innerHeight - 280) : 400,
               margin: { t: 16, r: 50, l: 50, b: 35 },
               showlegend: false,
               paper_bgcolor: 'transparent',
