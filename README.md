@@ -1,16 +1,44 @@
-# React + Vite
+# Lag Time Analysis Web App
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A modern, lightning-fast web application for hydrological event processing and lag time analysis. 
 
-Currently, two official plugins are available:
+This tool was originally built in R Shiny and has been completely ported to a client-side React application. By moving the complex spatial and time-series computations into the browser using powerful JavaScript libraries, this web app completely eliminates server bottlenecks and provides instantaneous feedback.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Features
 
-## React Compiler
+- **Local Processing**: Upload Catchment shapefiles and time-series CSVs (Rain, Level/Flow, POT). All data is processed locally on your machine—no data ever leaves your browser.
+- **Spatial Analysis**: Instantaneously calculates Thiessen polygon weights for rain gauges using Turf.js, replacing heavy GIS desktop software.
+- **Event Extraction**: Rapidly iterates through Peaks Over Threshold (POT) events to extract data windows and compute causal areal rainfall.
+- **Interactive Adjustments**: Visually inspect hydrographs and hyetographs for each event. Use interactive Plotly charts to manually adjust Flow Peaks and recalculate rainfall Centroids using box-selection.
+- **Results & Trends**: View summary statistics and linear regression trends comparing Lag Time against Peak Stage and Rainfall Intensity.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Technology Stack
 
-## Expanding the Oxlint configuration
+- **Framework**: React via [Vite](https://vitejs.dev/)
+- **Spatial Operations**: [Turf.js](https://turfjs.org/) for browser-based geospatial analysis
+- **Data Parsing**: [PapaParse](https://www.papaparse.com/) for high-speed CSV processing and `shpjs` for shapefiles
+- **Mapping**: [Leaflet](https://leafletjs.com/) and React-Leaflet
+- **Charting**: [Plotly.js](https://plotly.com/javascript/) loaded via CDN for heavy interactive visualizations
+- **Styling**: Custom CSS featuring a modern, light-mode glassmorphism aesthetic
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## Running Locally
+
+To run the application locally on your machine:
+
+1. Make sure you have [Node.js](https://nodejs.org/) installed.
+2. Clone this repository and navigate to the project folder.
+3. Install the dependencies:
+   ```bash
+   npm install
+   ```
+4. Start the development server:
+   ```bash
+   npm run dev
+   ```
+5. Open your browser to the local URL provided (usually `http://localhost:5173`).
+
+## Deployment
+
+This application is configured to automatically deploy to GitHub Pages via GitHub Actions.
+
+Any time code is pushed to the `main` branch, the `.github/workflows/deploy.yml` workflow triggers a production build and publishes the static files to GitHub Pages. Because the app is entirely client-side, it costs nothing to host!

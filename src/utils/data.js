@@ -18,6 +18,48 @@ const readFileAsText = (file) => {
   });
 };
 
+/**
+ * Find the CSV header row index by scanning for a line containing Date and Time columns.
+ * Falls back to line 15 (standard 15-line metadata header) if not detected.
+ */
+const findHeaderLineIndex = (lines) => {
+  const limit = Math.min(lines.length, 30);
+  for (let i = 0; i < limit; i++) {
+    const line = lines[i].trim();
+    if (/^date[,;\t]/i.test(line) && /time/i.test(line)) {
+      return i;
+    }
+  }
+  return Math.min(15, lines.length);
+};
+
+/**
+ * Parse DD/MM/YYYY or YYYY-MM-DD date strings combined with HH:MM(:SS) into UTC ms.
+ */
+const parseDateTime = (dateStr, timeStr) => {
+  if (!dateStr || !timeStr) return null;
+  const dTrim = dateStr.trim();
+  const tTrim = timeStr.trim();
+  let isoDate = null;
+
+  if (dTrim.includes('/')) {
+    const parts = dTrim.split('/');
+    if (parts.length === 3) {
+      const [dd, mm, yyyy] = parts;
+      isoDate = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+  } else if (dTrim.includes('-')) {
+    const parts = dTrim.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      isoDate = dTrim;
+    }
+  }
+
+  if (!isoDate) return null;
+  const dt = new Date(`${isoDate}T${tTrim}Z`);
+  return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+};
+
 export const parseRainGauges = async (files) => {
   const gauges = [];
   const rainDataList = {};
@@ -25,44 +67,59 @@ export const parseRainGauges = async (files) => {
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const text = await readFileAsText(file);
-    const lines = text.split('\n');
-    
-    // Extract Metadata (first 15 lines)
+    const lines = text.split(/\r?\n/);
+    const headerIdx = findHeaderLineIndex(lines);
+
+    // Extract Metadata (lines before header)
     let x = null, y = null;
-    for (let j = 0; j < 15 && j < lines.length; j++) {
+    for (let j = 0; j < headerIdx; j++) {
       if (lines[j].includes('GlobalX:')) {
-        x = parseFloat(lines[j].split(':')[1].trim());
+        const parsedX = parseFloat(lines[j].split(':')[1]?.trim());
+        if (Number.isFinite(parsedX)) x = parsedX;
       }
       if (lines[j].includes('GlobalY:')) {
-        y = parseFloat(lines[j].split(':')[1].trim());
+        const parsedY = parseFloat(lines[j].split(':')[1]?.trim());
+        if (Number.isFinite(parsedY)) y = parsedY;
       }
     }
 
     const name = file.name.replace(/\.[^/.]+$/, ""); // strip extension
-    
-    if (x !== null && y !== null) {
-      const coords = bngToWgs84(x, y);
-      gauges.push({ name, x, y, lat: coords.lat, lon: coords.lon });
+
+    if (x === null || y === null) {
+      throw new Error(`Missing GlobalX or GlobalY coordinates in rain gauge file "${file.name}".`);
     }
 
+    const coords = bngToWgs84(x, y);
+    gauges.push({ name, x, y, lat: coords.lat, lon: coords.lon });
+
     // Parse Data
-    const csvText = lines.slice(15).join('\n');
+    const csvText = lines.slice(headerIdx).join('\n');
     const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
-    
-    // Process rows: datetime and value
-    const processedData = parsed.data.map(row => {
-      // Date format is typically DD/MM/YYYY and Time is HH:MM:SS
-      const parts = row.Date?.split('/');
-      let dt = null;
-      if (parts && parts.length === 3) {
-        // Assume ISO for JS Date: YYYY-MM-DDTHH:MM:SSZ
-        dt = new Date(`${parts[2]}-${parts[1]}-${parts[0]}T${row.Time}Z`);
-      }
-      return {
-        datetime: dt ? dt.getTime() : null,
-        value: parseFloat(row['Aggregated total [mm]']) || 0
-      };
-    }).filter(d => d.datetime !== null);
+    const fields = parsed.meta?.fields || [];
+
+    // Support standard column or fallback to first non-Date/Time value column
+    const rainCol = fields.includes('Aggregated total [mm]')
+      ? 'Aggregated total [mm]'
+      : fields.find(f => !/^(date|time)$/i.test(f.trim()));
+
+    if (!rainCol) {
+      throw new Error(`Could not find rainfall value column in "${file.name}".`);
+    }
+
+    const processedData = parsed.data
+      .map(row => {
+        const dt = parseDateTime(row.Date, row.Time);
+        const val = parseFloat(row[rainCol]);
+        return {
+          datetime: dt,
+          value: Number.isFinite(val) ? val : null
+        };
+      })
+      .filter(d => d.datetime !== null && d.value !== null);
+
+    if (processedData.length === 0) {
+      throw new Error(`No valid rows parsed from rain gauge file "${file.name}".`);
+    }
 
     rainDataList[name] = processedData;
   }
@@ -72,38 +129,56 @@ export const parseRainGauges = async (files) => {
 
 export const parseLevelFile = async (file, valueCol) => {
   const text = await readFileAsText(file);
-  const lines = text.split('\n');
-  const csvText = lines.slice(15).join('\n');
+  const lines = text.split(/\r?\n/);
+  const headerIdx = findHeaderLineIndex(lines);
+  const csvText = lines.slice(headerIdx).join('\n');
   const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
-  
-  return parsed.data.map(row => {
-    const parts = row.Date?.split('/');
-    let dt = null;
-    if (parts && parts.length === 3) {
-      dt = new Date(`${parts[2]}-${parts[1]}-${parts[0]}T${row.Time}Z`);
-    }
-    return {
-      datetime: dt ? dt.getTime() : null,
-      level_m: parseFloat(row[valueCol]) || 0
-    };
-  }).filter(d => d.datetime !== null);
+  const fields = parsed.meta?.fields || [];
+
+  if (fields.length > 0 && !fields.includes(valueCol)) {
+    throw new Error(
+      `Column "${valueCol}" not found in "${file.name}". Available columns: ${fields.join(', ')}`
+    );
+  }
+
+  const rows = parsed.data
+    .map(row => {
+      const dt = parseDateTime(row.Date, row.Time);
+      const val = parseFloat(row[valueCol]);
+      return {
+        datetime: dt,
+        level_m: Number.isFinite(val) ? val : null
+      };
+    })
+    .filter(d => d.datetime !== null && d.level_m !== null);
+
+  if (rows.length === 0) {
+    throw new Error(`No valid rows parsed from "${file.name}". Check Date/Time format and column "${valueCol}".`);
+  }
+
+  return rows;
 };
 
 export const parsePOTFile = async (file) => {
   const text = await readFileAsText(file);
-  const lines = text.split('\n');
-  const csvText = lines.slice(15).join('\n');
+  const lines = text.split(/\r?\n/);
+  const headerIdx = findHeaderLineIndex(lines);
+  const csvText = lines.slice(headerIdx).join('\n');
   const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
-  
-  return parsed.data.map(row => {
-    const parts = row.Date?.split('/');
-    let dt = null;
-    if (parts && parts.length === 3) {
-      dt = new Date(`${parts[2]}-${parts[1]}-${parts[0]}T${row.Time}Z`);
-    }
-    return {
-      datetime: dt ? dt.getTime() : null,
-      ...row
-    };
-  }).filter(d => d.datetime !== null);
+
+  const rows = parsed.data
+    .map(row => {
+      const dt = parseDateTime(row.Date, row.Time);
+      return {
+        datetime: dt,
+        ...row
+      };
+    })
+    .filter(d => d.datetime !== null);
+
+  if (rows.length === 0) {
+    throw new Error(`No valid POT event rows parsed from "${file.name}".`);
+  }
+
+  return rows;
 };
