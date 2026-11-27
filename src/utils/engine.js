@@ -100,10 +100,11 @@ const delineateEventFeds = (hourly, tsDataArray, peakDt, ietHours, pathHours, ra
   }
   if (n <= 0) return null;
 
-  // Latest "outside event before" timestep prior to (n - PATH)
+  // Latest "outside event before" timestep prior to (n - PATH), within max 168h lookback
   const searchLimit = n - Math.max(0, Math.round(pathHours));
+  const minLookbackIdx = Math.max(0, n - 168);
   let oebIdx = -1;
-  for (let k = Math.min(searchLimit, hourly.length - 1); k >= 0; k--) {
+  for (let k = Math.min(searchLimit, hourly.length - 1); k >= minLookbackIdx; k--) {
     if (hourly[k].outsideEventBefore) {
       oebIdx = k;
       break;
@@ -114,9 +115,9 @@ const delineateEventFeds = (hourly, tsDataArray, peakDt, ietHours, pathHours, ra
   let flowStart = Math.max(0, oebIdx - 1);
 
   // Step back if rain >= threshold at FlowStart
-  while (flowStart > 0 && hourly[flowStart].rainHr >= rainThresh) {
+  while (flowStart > minLookbackIdx && hourly[flowStart].rainHr >= rainThresh) {
     let prevOeb = -1;
-    for (let k = flowStart - 1; k >= 0; k--) {
+    for (let k = flowStart - 1; k >= minLookbackIdx; k--) {
       if (hourly[k].outsideEventBefore) {
         prevOeb = k;
         break;
@@ -138,26 +139,46 @@ const delineateEventFeds = (hourly, tsDataArray, peakDt, ietHours, pathHours, ra
     flowStart -= 1;
   }
 
-  // Ideal ending condition: flow returns 95% of the way back to FlowAtStart
+  // Ideal ending condition: flow returns 95% of the way back to FlowAtStart,
+  // or stop at local trough before a new storm / max 168h post-peak
   const flowMax = hourly[n].flowHr;
   const flowAtStart = hourly[flowStart].flowHr;
   if (flowMax <= flowAtStart) return null;
   const flowAtEnd = flowAtStart + 0.05 * (flowMax - flowAtStart);
+  const maxLookaheadIdx = Math.min(hourly.length - 1, n + 168);
 
   let flowEnd = -1;
-  for (let k = n + 1; k < hourly.length; k++) {
+  let minPostFlow = flowMax;
+  let minPostIdx = n;
+  for (let k = n + 1; k <= maxLookaheadIdx; k++) {
+    if (hourly[k].flowHr < minPostFlow) {
+      minPostFlow = hourly[k].flowHr;
+      minPostIdx = k;
+    }
     if (hourly[k].flowHr <= flowAtEnd) {
-      flowEnd = Math.min(hourly.length - 1, k + 1);
+      flowEnd = Math.min(maxLookaheadIdx, k + 1);
+      break;
+    }
+    // If flow has dropped noticeably and then starts rising into a new storm, end at the trough
+    if (
+      k > minPostIdx + 2 &&
+      minPostFlow < flowAtStart + 0.5 * (flowMax - flowAtStart) &&
+      hourly[k].flowHr > minPostFlow + 0.1 * (flowMax - flowAtStart)
+    ) {
+      flowEnd = minPostIdx;
       break;
     }
   }
-  if (flowEnd < 0 || flowStart >= flowEnd || flowStart >= n || flowEnd <= n) {
+  if (flowEnd < 0) {
+    flowEnd = minPostIdx > n ? minPostIdx : maxLookaheadIdx;
+  }
+  if (flowStart >= flowEnd || flowStart >= n || flowEnd <= n) {
     return null;
   }
 
   // Preserve recession while still falling above FlowAtStart
   while (
-    flowEnd + 1 < hourly.length &&
+    flowEnd + 1 <= maxLookaheadIdx &&
     hourly[flowEnd].flowHr > flowAtStart &&
     hourly[flowEnd].flowHr >= hourly[flowEnd + 1].flowHr
   ) {
@@ -182,10 +203,19 @@ const delineateEventFeds = (hourly, tsDataArray, peakDt, ietHours, pathHours, ra
     }
   }
 
-  // FEDS Rain Core: isolate the main rainfall event around the peak hourly rainfall
+  // FEDS Rain Core: isolate the main causal rainfall event up to the flow peak (flowStart .. peakHourIdx)
+  const actualPeakHourMs = Math.floor(actualPeakDt / MS_PER_HOUR) * MS_PER_HOUR;
+  let peakHourIdx = n;
+  for (let k = flowStart; k <= flowEnd; k++) {
+    if (hourly[k].hourMs >= actualPeakHourMs) {
+      peakHourIdx = k;
+      break;
+    }
+  }
+
   let rcPeak = flowStart;
   let maxRainHr = -1;
-  for (let k = flowStart; k <= flowEnd; k++) {
+  for (let k = flowStart; k <= peakHourIdx; k++) {
     if (hourly[k].rainHr > maxRainHr) {
       maxRainHr = hourly[k].rainHr;
       rcPeak = k;
@@ -206,9 +236,9 @@ const delineateEventFeds = (hourly, tsDataArray, peakDt, ietHours, pathHours, ra
     else break;
   }
 
-  while (rcE < flowEnd) {
+  while (rcE < peakHourIdx) {
     let maxNext = 0;
-    const to = Math.min(flowEnd, rcE + iet);
+    const to = Math.min(peakHourIdx, rcE + iet);
     for (let k = rcE + 1; k <= to; k++) {
       if (hourly[k].rainHr > maxNext) maxNext = hourly[k].rainHr;
     }
@@ -217,7 +247,7 @@ const delineateEventFeds = (hourly, tsDataArray, peakDt, ietHours, pathHours, ra
   }
 
   const rcStartMs = hourly[rcS].hourMs;
-  const rcEndMs = hourly[rcE].hourMs + MS_PER_HOUR;
+  const rcEndMs = Math.min(actualPeakDt, hourly[rcE].hourMs + MS_PER_HOUR);
   const rainCorePoints = tsDataArray.filter(d => d.datetime >= rcStartMs && d.datetime <= rcEndMs);
   const rainStats = computeRainStats(rainCorePoints);
   if (!rainStats) return null;
