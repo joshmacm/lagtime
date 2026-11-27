@@ -31,19 +31,51 @@ function SpatialStep({ sharedData, updateSharedData, onNext }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleCalculate = () => {
+  const excludedGauges = sharedData.excludedGauges || [];
+  const activeGauges = (sharedData.gauges || []).filter(g => !excludedGauges.includes(g.name));
+
+  const runWeightCalculation = (gaugesToUse, nextExcluded) => {
     setLoading(true);
     setError('');
     setTimeout(() => {
       try {
-        const { weights, thiessen } = calculateWeights(sharedData.catchment, sharedData.gauges);
-        updateSharedData({ weights, thiessen });
+        const { weights, thiessen } = calculateWeights(sharedData.catchment, gaugesToUse);
+        updateSharedData({
+          weights,
+          thiessen,
+          ...(nextExcluded !== undefined ? { excludedGauges: nextExcluded } : {})
+        });
       } catch (err) {
         console.error('Spatial calculation error', err);
         setError(err.message || 'Error calculating Thiessen polygons. Ensure catchment and gauge locations overlap.');
       }
       setLoading(false);
-    }, 50);
+    }, 30);
+  };
+
+  const handleCalculate = () => {
+    runWeightCalculation(activeGauges);
+  };
+
+  const handleToggleGauge = (gaugeName) => {
+    const isExcluded = excludedGauges.includes(gaugeName);
+    const nextExcluded = isExcluded
+      ? excludedGauges.filter(name => name !== gaugeName)
+      : [...excludedGauges, gaugeName];
+
+    const nextActive = (sharedData.gauges || []).filter(g => !nextExcluded.includes(g.name));
+    if (nextActive.length === 0) {
+      setError('At least one rain gauge must remain included.');
+      return;
+    }
+
+    setError('');
+    // If weights are already computed, recalculate immediately so map & table stay in sync
+    if (sharedData.weights) {
+      runWeightCalculation(nextActive, nextExcluded);
+    } else {
+      updateSharedData({ excludedGauges: nextExcluded });
+    }
   };
 
   // Build deterministic color mapping by gauge name
@@ -52,11 +84,17 @@ function SpatialStep({ sharedData, updateSharedData, onNext }) {
     colorByGauge[g.name] = POLYGON_COLORS[idx % POLYGON_COLORS.length];
   });
 
+  const weightByGauge = {};
+  (sharedData.weights || []).forEach(w => {
+    weightByGauge[w.name] = w.weight;
+  });
+
   const renderThiessenPolygons = () => {
     if (!sharedData.thiessen) return null;
+    const key = (sharedData.weights || []).map(w => `${w.name}:${w.weight.toFixed(4)}`).join('|');
     return (
       <GeoJSON
-        key={sharedData.thiessen.features?.length || 0}
+        key={key}
         data={sharedData.thiessen}
         style={(feature) => ({
           color: '#0f172a',
@@ -105,14 +143,62 @@ function SpatialStep({ sharedData, updateSharedData, onNext }) {
     <div className="grid grid-cols-2">
       <div className="glass-card flex flex-col gap-4">
         <h2>Spatial Analysis</h2>
-        <p>Calculate Thiessen polygon area weights for the rain gauges.</p>
+        <p>Select which rain gauges to include and calculate Thiessen polygon area weights.</p>
+
+        <div className="table-container" style={{ maxHeight: '340px', overflowY: 'auto' }}>
+          <table>
+            <thead>
+              <tr>
+                <th style={{ width: '70px' }}>Include</th>
+                <th>Gauge Name</th>
+                <th>Weight (Area Fraction)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(sharedData.gauges || []).map((g, i) => {
+                const isIncluded = !excludedGauges.includes(g.name);
+                const weight = weightByGauge[g.name];
+                return (
+                  <tr key={g.name || i} style={{ opacity: isIncluded ? 1 : 0.55 }}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={isIncluded}
+                        onChange={() => handleToggleGauge(g.name)}
+                        disabled={loading}
+                      />
+                    </td>
+                    <td>
+                      <span
+                        style={{
+                          display: 'inline-block',
+                          width: '10px',
+                          height: '10px',
+                          borderRadius: '50%',
+                          backgroundColor: isIncluded ? (colorByGauge[g.name] || POLYGON_COLORS[0]) : '#94a3b8',
+                          marginRight: '8px'
+                        }}
+                      />
+                      {g.name}
+                    </td>
+                    <td>
+                      {isIncluded
+                        ? (weight !== undefined ? weight.toFixed(4) : '—')
+                        : 'Excluded'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
 
         <button
           className="btn btn-success w-100"
           onClick={handleCalculate}
-          disabled={loading}
+          disabled={loading || activeGauges.length === 0}
         >
-          {loading ? 'Calculating...' : 'Calculate Rain Gauge Weightings'}
+          {loading ? 'Calculating...' : `Calculate Weightings (${activeGauges.length} gauges)`}
         </button>
 
         {error && (
@@ -131,40 +217,7 @@ function SpatialStep({ sharedData, updateSharedData, onNext }) {
         )}
 
         {sharedData.weights && (
-          <div className="table-container mt-4" style={{ maxHeight: '400px', overflowY: 'auto' }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Gauge Name</th>
-                  <th>Weight (Area Fraction)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sharedData.weights.map((w, i) => (
-                  <tr key={w.name || i}>
-                    <td>
-                      <span
-                        style={{
-                          display: 'inline-block',
-                          width: '10px',
-                          height: '10px',
-                          borderRadius: '50%',
-                          backgroundColor: colorByGauge[w.name] || POLYGON_COLORS[0],
-                          marginRight: '8px'
-                        }}
-                      />
-                      {w.name}
-                    </td>
-                    <td>{w.weight.toFixed(4)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {sharedData.weights && (
-          <button className="btn btn-primary w-100 mt-4" onClick={onNext}>
+          <button className="btn btn-primary w-100 mt-2" onClick={onNext}>
             Proceed to Event Selection
           </button>
         )}
@@ -181,7 +234,7 @@ function SpatialStep({ sharedData, updateSharedData, onNext }) {
               />
               <FitBounds bounds={bounds} />
               {renderThiessenPolygons()}
-              {sharedData.gauges.map(g => (
+              {activeGauges.map(g => (
                 <Marker key={g.name} position={[g.lat, g.lon]}>
                   <Popup>{g.name}</Popup>
                 </Marker>

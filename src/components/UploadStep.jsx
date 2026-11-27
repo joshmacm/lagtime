@@ -85,6 +85,7 @@ function UploadStep({ sharedData, updateSharedData, onNext }) {
         topN,
         weights: null,
         thiessen: null,
+        excludedGauges: [],
         eventsRaw: {},
         metrics: [],
         selectedEvents: []
